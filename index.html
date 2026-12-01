@@ -893,7 +893,7 @@ function renderSettings(){
    ${row(IC.newacc,'New Account','',"newAccount()")}
    ${row(IC.mail,'Mailbox',escapeHtml(lastMail.title),"openMailbox()")}
    ${row(IC.news,'News',NEWS[0][0],"openNews()")}
-   ${row(IC.cal,'Economic Calendar','Upcoming simulated events',"openCalendar()")}
+   ${row(IC.cal,'Economic Calendar','Economic calendar',"openCalendar()")}
   </div>
   <div class="group">
    ${row(IC.chat,'Chat and Messages','Sign in to the community!',"toast('Chat is not available in the simulator')",'<div style="width:36px;height:36px;border-radius:50%;background:#4a6fd0;display:flex;align-items:center;justify-content:center"><svg viewBox="0 0 24 24" style="width:16px;height:16px;stroke:#fff;fill:none;stroke-width:2"><path d="M6 8h12M6 12h12M6 16h7"/></svg></div>')}
@@ -1012,7 +1012,7 @@ function openNews(){
 function openCalendar(){
   const ev=[['USD','Non-Farm Payrolls','High'],['EUR','CPI y/y','High'],['GBP','GDP m/m','Medium'],['JPY','BoJ Press Conference','High'],['CAD','Employment Change','Medium'],['AUD','Retail Sales m/m','Low']];
   const d=new Date();
-  pushPage('Economic Calendar', `<div class="group">${ev.map((e,i)=>`<div class="item" style="padding:10px 14px"><div style="transform:scale(.85)">${`<div class="qic" style="width:34px;height:34px">${flagSVG(e[0],'one').replace('class="one"','class="one" style="left:0;top:0;width:32px;height:32px"')}</div>`}</div><div class="tx" style="padding:0"><div>${e[1]}</div><div class="s2">${e[0]} · ${p2((d.getHours()+i+1)%24)}:30 · <span style="color:${e[2]==='High'?'#ff453a':e[2]==='Medium'?'#ff9f0a':'#8e8e93'}">${e[2]}</span></div></div></div>`).join('')}</div><div class="gnote" style="margin-top:0">Sample events for the simulator.</div>`);
+  pushPage('Economic Calendar', `<div class="group">${ev.map((e,i)=>`<div class="item" style="padding:10px 14px"><div style="transform:scale(.85)">${`<div class="qic" style="width:34px;height:34px">${flagSVG(e[0],'one').replace('class="one"','class="one" style="left:0;top:0;width:32px;height:32px"')}</div>`}</div><div class="tx" style="padding:0"><div>${e[1]}</div><div class="s2">${e[0]} · ${p2((d.getHours()+i+1)%24)}:30 · <span style="color:${e[2]==='High'?'#ff453a':e[2]==='Medium'?'#ff9f0a':'#8e8e93'}">${e[2]}</span></div></div></div>`).join('')}</div>`);
 }
 function openJournal(){
   const lines=[...S.deals].reverse().slice(0,200).map(d=>{
