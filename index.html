@@ -346,7 +346,7 @@ const DEFAULT_SETTINGS = {
   name:'Practice Account', currency:'USD', startBalance:1000, leverage:500,
   maxPositions:10, symbols:['EURUSD','GBPUSD','USDCHF','USDJPY','USDCAD','AUDUSD','AUDNZD','AUDCAD','AUDCHF','AUDJPY','XAUUSD'],
   defaultVolume:0.01, speed:1, volatility:1, stopOutLevel:50, sounds:true, autoLock:true, enableNews:true,
-  bot:false, botSym:'XAUUSD', botVol:0.01, botBatch:3, botTP:2, botSL:3, botHold:120, botMinHold:20, botDir:'auto'
+  bot:false, botSym:'XAUUSD', botVol:0.01, botBatch:3, botTP:2, botSL:3, botHold:120, botMinHold:20, botDir:'auto', botAutoLot:false, botLotStep:500
 };
 let S;
 function freshState(settings){
@@ -477,6 +477,8 @@ function checkStops(){
 // combined profit hits the take-profit, its loss hits the stop-loss, or the
 // hold time runs out. Results follow the simulated market: wins and losses.
 let botNext = 0;
+function botMult(){ const st=S.settings; return st.botAutoLot ? Math.max(1, Math.min(5000, Math.floor(S.balance/st.botLotStep))) : 1; }
+function botLot(){ return Math.min(100, Math.round(S.settings.botVol*botMult()*100)/100); }
 function botDirection(sym){
   const st=S.settings; if(st.botDir==='buy'||st.botDir==='sell') return st.botDir;
   const c=S.candles[sym]; if(!c||c.length<12) return Math.random()<.5?'buy':'sell';
@@ -493,8 +495,9 @@ function botTick(){
     let why='';
     const minHold = (st.botMinHold||0);
     if(age*st.speed < minHold) return;
-    if(st.botTP>0 && pl >= st.botTP) why='[tp]';
-    else if(st.botSL>0 && pl <= -st.botSL) why='[sl]';
+    const k = mine[0].vol / st.botVol; // targets grow with the lot size
+    if(st.botTP>0 && pl >= st.botTP*k) why='[tp]';
+    else if(st.botSL>0 && pl <= -st.botSL*k) why='[sl]';
     else if(st.botHold>0 && age*st.speed >= st.botHold) why='[time]';
     if(why){ for(const p of mine) closePosition(p.id, why); S.botRuns=(S.botRuns||0)+1; botNext = now + 2500/st.speed; render(); }
     return;
@@ -507,7 +510,7 @@ function botTick(){
   const n = Math.min(st.botBatch, room);
   if(!n){ S.botMsg='Robot waiting: max open positions reached'; return; }
   S.botMsg='';
-  for(let i=0;i<n;i++) openPosition(sym, dir, st.botVol, 0, 0, true);
+  const lot=botLot(); for(let i=0;i<n;i++) openPosition(sym, dir, lot, 0, 0, true);
   botNext = now + 1000;
 }
 function setBot(on){
@@ -935,13 +938,15 @@ function appSettingsHTML(){
    <div class="item"><div class="tx" style="padding-left:42px">Pair</div><select onchange="S.settings.botSym=this.value;save();refreshAppSettings()">${st.symbols.map(x=>`<option ${x===st.botSym?'selected':''}>${x}</option>`).join('')}</select></div>
    <div class="item"><div class="tx" style="padding-left:42px">Direction</div><select onchange="S.settings.botDir=this.value;save()">${[['auto','Follow trend'],['buy','Buy only'],['sell','Sell only']].map(o=>`<option value="${o[0]}" ${o[0]===st.botDir?'selected':''}>${o[1]}</option>`).join('')}</select></div>
    <div class="item"><div class="tx" style="padding-left:42px">Trades per round</div><div class="stepper"><button onclick="S.settings.botBatch=Math.max(1,S.settings.botBatch-1);save();refreshAppSettings()">−</button><span class="num">${st.botBatch}</span><button onclick="S.settings.botBatch=Math.min(20,S.settings.botBatch+1);save();refreshAppSettings()">+</button></div></div>
-   <div class="item"><div class="tx" style="padding-left:42px">Lot size</div>${sel('botVol',[0.01,0.02,0.05,0.1,0.2,0.5,1].map(v=>[v,v.toFixed(2)]))}</div>
+   <div class="item"><div class="tx" style="padding-left:42px">${st.botAutoLot?'Starting lot size':'Lot size'}</div>${sel('botVol',[0.01,0.02,0.05,0.1,0.2,0.5,1].map(v=>[v,v.toFixed(2)]))}</div>
+   <div class="item"><div class="tx" style="padding-left:42px"><div>Grow lot size with account</div><div class="s2">${st.botAutoLot?'Next round: '+botLot().toFixed(2)+' lots':'Off'}</div></div><label class="switch"><input type="checkbox" ${st.botAutoLot?'checked':''} onchange="setS('botAutoLot',this.checked);refreshAppSettings()"><i></i></label></div>
+   ${st.botAutoLot?`<div class="item"><div class="tx" style="padding-left:42px"><div>Step every</div><div class="s2">Adds one starting lot</div></div><select onchange="setS('botLotStep',+this.value);refreshAppSettings()">${[100,250,500,1000,2500,5000,10000].map(v=>`<option value="${v}" ${v===st.botLotStep?'selected':''}>${v.toLocaleString()} USD</option>`).join('')}</select></div>`:''}
    <div class="item"><div class="tx" style="padding-left:42px">Close in profit at</div><input type="number" inputmode="decimal" value="${st.botTP}" onchange="setS('botTP',Math.max(0,+this.value||0))" style="width:90px"><span class="val">USD</span></div>
    <div class="item"><div class="tx" style="padding-left:42px">Close in loss at</div><input type="number" inputmode="decimal" value="${st.botSL}" onchange="setS('botSL',Math.max(0,+this.value||0))" style="width:90px"><span class="val">USD</span></div>
    <div class="item"><div class="tx" style="padding-left:42px">Min time per round</div>${sel('botMinHold',[[0,'None'],[10,'10 sec'],[20,'20 sec'],[30,'30 sec'],[60,'1 min'],[120,'2 min']])}</div>
    <div class="item"><div class="tx" style="padding-left:42px">Max time per round</div>${sel('botHold',[[30,'30 sec'],[60,'1 min'],[120,'2 min'],[300,'5 min'],[900,'15 min'],[0,'No limit']])}</div>
   </div>
-  <div class="gnote" style="margin-top:-8px">The robot opens a round of trades in the same direction, then closes them all together when the round reaches your profit or loss amount, or runs out of time. Then it starts a new round. Wins and losses follow the simulated prices.${S.botMsg?'<br><span style="color:#ff9f0a">'+S.botMsg+'</span>':''}</div>
+  <div class="gnote" style="margin-top:-8px">The robot opens a round of trades in the same direction, then closes them all together when the round reaches your profit or loss amount, or runs out of time. Then it starts a new round. Wins and losses follow the simulated prices. With "Grow lot size" on, the lot is the starting lot times one step for every chosen amount of balance (e.g. 0.01 per 500 USD: 1,000 USD → 0.02, 5,000 USD → 0.10), and the profit and loss amounts grow by the same factor. If the balance drops, the lot size drops too.${S.botMsg?'<br><span style="color:#ff9f0a">'+S.botMsg+'</span>':''}</div>
 
   <div class="gtitle">Simulated account</div>
   <div class="group">
