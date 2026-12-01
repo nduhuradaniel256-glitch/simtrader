@@ -134,6 +134,22 @@ input,select{font:inherit}
 .tab{position:relative}
 .group .profile{border-bottom:1px solid #38383a;margin:0 14px;padding:16px 26px 14px}
 .group .profile+.item:before{display:none}
+.overlay.light{background:rgba(0,0,0,.25)}
+.pcard{border-radius:14px;overflow:hidden;margin-bottom:12px;background:#1c1c1e}
+.pc-h{display:flex;justify-content:space-between;align-items:flex-start;background:#2a2a2c;padding:10px 12px 8px}
+.pc-t{font-family:var(--cn);font-weight:700;font-size:18px;color:#e5e5ea}
+.pc-d{font-size:15px;color:var(--sub2);margin-top:1px}
+.pc-id{font-size:15px;color:var(--sub2);padding-top:2px}
+.pc-b{padding:10px 12px 10px;background:#232325}
+.pc-r{display:flex;justify-content:space-between;align-items:flex-start}
+.pc-px{font-size:16px;color:#d1d1d6}
+.pc-delta{font-size:14px;margin-top:3px}
+.pc-pl{font-family:var(--cn);font-weight:600;font-size:27px;margin-top:2px}
+.pc-g{display:grid;grid-template-columns:auto 1fr auto;column-gap:14px;row-gap:3px;margin-top:12px;font-size:14px;color:var(--sub)}
+.pc-g span:nth-child(2),.pc-g span:nth-child(5){text-align:center;padding-right:60px}
+.pmenu{background:#2c2c2e;border-radius:16px;overflow:hidden}
+.pmenu button{display:block;width:100%;padding:14px;text-align:center;color:var(--blue);font-size:20px}
+.pmenu button.red{color:var(--red)}
 /* action sheet */
 .overlay{position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:100;display:none}
 .overlay.on{display:block}
@@ -535,7 +551,7 @@ document.querySelectorAll('.tab').forEach(t=>t.onclick=()=>show(t.dataset.s));
 let toastT;
 function toast(msg){ const el=$('toast'); el.textContent=msg; el.classList.add('on'); clearTimeout(toastT); toastT=setTimeout(()=>el.classList.remove('on'),2200); }
 function openSheet(html){ closeDialog(); $('sheet').innerHTML=html; $('overlay').classList.add('on'); requestAnimationFrame(()=>$('sheet').classList.add('on')); }
-function closeSheet(){ $('sheet').classList.remove('on'); $('overlay').classList.remove('on'); closeDialog(); }
+function closeSheet(){ $('sheet').classList.remove('on'); $('overlay').classList.remove('on','light'); closeDialog(); posMenuId=null; }
 function openDialog(html){ $('sheet').classList.remove('on'); $('dialog').innerHTML=html; $('overlay').classList.add('on'); requestAnimationFrame(()=>$('dialog').classList.add('on')); }
 function closeDialog(){ $('dialog').classList.remove('on'); }
 function plClass(v){ return v<-0.004 ? 'red' : 'blue'; }
@@ -642,18 +658,32 @@ function renderTrade(){
   if(none) h = `<div class="idle"><svg viewBox="-12 -12 209 194"><path d="M10 117L72 62L98 87L172 11"/><path d="M140 9H175V45"/><path d="M22 160L68 116M75 162L121 118"/></svg></div>`;
   $('posList').innerHTML = h;
 }
+let posMenuId = null;
+function posCardHTML(p){
+  const c=CATALOG[p.sym], pr=posProfit(p), cur = p.type==='buy'?bid(p.sym):ask(p.sym);
+  const d = cur - p.open, pts = Math.round(d*Math.pow(10,c.dg)), pct = d/p.open*100;
+  const good = p.type==='buy' ? d>=0 : d<=0; const col = good ? 'blue' : 'red';
+  return `<div class="pc-h"><div><div class="pc-t">${p.sym} <span class="${p.type==='buy'?'blue':'red'}" style="font-weight:500">${p.type} ${lots(p.vol)}</span></div><div class="pc-d">${c.d}</div></div><div class="pc-id">#${p.id}</div></div>
+   <div class="pc-b"><div class="pc-r"><div><div class="pc-px">${fmt(p.open,c.dg)} → ${fmt(cur,c.dg)}</div><div class="pc-delta ${d>=0?'blue':'red'}">Δ = ${Math.abs(pts)} (${Math.abs(pct).toFixed(2)}%) ${d>=0?'⌃':'⌄'}</div></div><div class="pc-pl ${plClass(pr)}">${money(pr)}</div></div>
+   <div class="pc-g"><span>S/L:</span><span>${p.sl?fmt(p.sl,c.dg):'-'}</span><span style="text-align:right">Swap:&nbsp; ${money(p.swap||0)}</span>
+   <span>T/P:</span><span>${p.tp?fmt(p.tp,c.dg):'-'}</span><span style="text-align:right">${fmtTime(p.t)}</span></div></div>`;
+}
 function posTap(id){
-  if(expanded.has(id)){
-    const p = S.positions.find(x=>x.id===id); if(!p) return;
-    const pr = posProfit(p);
-    openSheet(`<div class="box"><div class="hd"><b>${p.sym} ${p.type} ${lots(p.vol)}</b>#${p.id} &nbsp; <span class="${plClass(pr)}">${money(pr)}</span></div>
-      <button class="act red" onclick="closeSheet();doClose(${id})">Close position</button>
-      <button class="act" onclick="closeSheet();openModify(${id})">Modify position</button>
-      <button class="act" onclick="closeSheet();openOrder('${p.sym}')">Trade</button>
-      <button class="act" onclick="closeSheet();S.chartSym='${p.sym}';show('chart')">Chart</button>
-      <button class="act" onclick="closeSheet();openBulk()">Bulk Operations...</button></div>
-      <div class="box"><button class="act cancel" onclick="closeSheet()">Cancel</button></div>`);
-  } else { expanded.clear(); expanded.add(id); renderTrade(); }
+  const p = S.positions.find(x=>x.id===id); if(!p) return;
+  posMenuId = id;
+  openSheet(`<div class="pcard" id="pcard">${posCardHTML(p)}</div>
+    <div class="pmenu">
+      <button class="red" onclick="closeSheet();doClose(${id})">Close position</button>
+      <button onclick="closeSheet();openModify(${id})">Modify position</button>
+      <button onclick="closeSheet();openOrder('${p.sym}')">Trade</button>
+      <button onclick="closeSheet();S.chartSym='${p.sym}';show('chart')">Chart</button>
+      <button onclick="closeSheet();openBulk()">Bulk Operations...</button></div>`);
+  $('overlay').classList.add('light');
+}
+function updatePosCard(){
+  if(posMenuId==null || !$('sheet').classList.contains('on')) return;
+  const p=S.positions.find(x=>x.id===posMenuId); const el=$('pcard');
+  if(!p){ closeSheet(); return; } if(el) el.innerHTML=posCardHTML(p);
 }
 function doClose(id){ const p=S.positions.find(x=>x.id===id); if(!p) return; const pr=posProfit(p); closePosition(id); toast(`Closed ${p.sym} #${id}: ${money(pr)} ${S.settings.currency}`); render(); }
 function openBulk(){
@@ -1055,6 +1085,7 @@ function doReset(v){
 
 // ---------- Main loop ----------
 function render(){
+  updatePosCard();
   if(current==='quotes') renderQuotes();
   else if(current==='trade') renderTrade();
   else if(current==='chart') renderChart();
