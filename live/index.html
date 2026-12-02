@@ -431,16 +431,30 @@ function applyTick(sym, t){
   if(!(b>0)) return false;
   if(!(a>b)) a = b + c.sp;               // feed without a spread: use the symbol's usual spread
   const q = S.prices[sym] || (S.prices[sym] = {bid:b, ask:a, open:b, hi:b, lo:b, prev:b, dir:0, t:Date.now()});
-  q.prev = q.bid; q.bid = b; q.ask = a; q.dir = b>q.prev?1:(b<q.prev?-1:0);
+  q.rb = b; q.ra = a; q.rt = Date.now(); if(!isFinite(q.j)) q.j = 0;
+  q.prev = q.bid; q.bid = b + q.j; q.ask = a + q.j; q.dir = q.bid>q.prev?1:(q.bid<q.prev?-1:0);
   const ts = Date.parse(t.timestamp || t.lastQuoteAt || ''); q.t = ts>0 ? ts : Date.now();
+  const age = num(t.quoteAgeSeconds); q.age = isFinite(age) ? age : 0;
   const pct = num(t.dayDiffPercent);
   if(isFinite(pct) && pct>-100) q.open = b/(1+pct/100); else if(!(q.open>0)) q.open = b;
   const hi = num(t.high), lo = num(t.low);
   q.hi = hi>0 ? Math.max(hi,b) : Math.max(q.hi||b,b); q.lo = lo>0 ? Math.min(lo,b) : Math.min(q.lo||b,b);
   const f = fs(sym); f.live = true; f.seen = Date.now();
   f.closed = (String(t.marketState||'').toLowerCase()==='closed') || t.stale===true;
-  liveCandle(sym, b);
+  liveCandle(sym, q.bid);
   return true;
+}
+const rbid = sym => { const q=S.prices[sym]; return q && q.rb>0 ? q.rb : bid(sym); };
+const rask = sym => { const q=S.prices[sym]; return q && q.ra>0 ? q.ra : ask(sym); };
+// Between real quotes the price moves a little on its own, but it is tied to the
+// latest real quote: it pulls back toward it every step and never strays more than
+// a fraction of the spread, so the number always matches the current market.
+function wiggle(){
+  for(const sym in S.prices){ const q=S.prices[sym], f=FS[sym]; if(!q || !(q.rb>0) || !f || !f.live || f.closed) continue;
+    const sp = Math.max(q.ra-q.rb, 0) || CATALOG[sym].sp; const amp = sp*0.35;
+    q.j = Math.max(-amp, Math.min(amp, (q.j||0)*0.55 + gauss()*amp*0.45));
+    q.prev = q.bid; q.bid = q.rb + q.j; q.ask = q.ra + q.j; q.dir = q.bid>q.prev?1:(q.bid<q.prev?-1:0);
+    q.hi = Math.max(q.hi, q.bid); q.lo = Math.min(q.lo, q.bid); liveCandle(sym, q.bid); }
 }
 function normTicks(j){
   if(Array.isArray(j)) return j;
@@ -458,8 +472,38 @@ async function getJSON(url){
   if(!r.ok){ const e = new Error('http '+r.status); e.status=r.status; throw e; }
   return r.json();
 }
+// ---- push stream (real-time ticks) ----
+let hub = null, hubState = 'off', hubSubs = new Set(), hubTickAt = 0, hubTries = 0;
+function streamLive(){ return hubState==='on' && Date.now()-hubTickAt < 15000; }
+function startStream(){
+  if(hubState!=='off' || hubTries>5) return; hubState='loading'; hubTries++;
+  const go = async ()=>{
+    try{
+      hub = new signalR.HubConnectionBuilder().withUrl('https://biquote.io/hubs/tick').withAutomaticReconnect().configureLogging(signalR.LogLevel.None).build();
+      hub.on('ReceiveTick', t=>{ if(!t||!t.symbol) return; const sym = LOCAL[t.symbol]||t.symbol;
+        if(CATALOG[sym] && fs(sym).src==='feed' && applyTick(sym,t)){ hubTickAt=Date.now(); feedOkAt=Date.now(); feedFails=0; fs(sym).miss=0; } });
+      hub.onreconnected(()=>{ hubSubs.clear(); syncStream(); });
+      hub.onclose(()=>{ hubState='off'; hubSubs.clear(); setTimeout(startStream, 10000); });
+      await hub.start(); hubState='on'; hubSubs.clear(); syncStream();
+    }catch(e){ hubState='off'; setTimeout(startStream, 15000); }
+  };
+  if(window.signalR) return go();
+  const sc=document.createElement('script'); sc.src='https://cdnjs.cloudflare.com/ajax/libs/microsoft-signalr/8.0.0/signalr.min.js';
+  sc.onload=go; sc.onerror=()=>{ hubState='off'; setTimeout(startStream, 30000); }; document.head.appendChild(sc);
+}
+function syncStream(){
+  if(hubState!=='on' || !hub) return;
+  const want = wantedSyms().filter(x=>fs(x).src==='feed').map(remote);
+  const add = want.filter(x=>!hubSubs.has(x)); const del = [...hubSubs].filter(x=>!want.includes(x));
+  if(add.length){ add.forEach(x=>hubSubs.add(x)); hub.invoke('Subscribe', add).catch(()=>add.forEach(x=>hubSubs.delete(x))); }
+  if(del.length){ del.forEach(x=>hubSubs.delete(x)); hub.invoke('Unsubscribe', del).catch(()=>{}); }
+}
+let lastPoll = 0;
 async function pollFeed(){
-  if(feedBusy || Date.now()<feedBackoff) return; feedBusy = true;
+  syncStream();
+  // with the stream running, REST is only a safety net every 5 s
+  if(Date.now()-lastPoll < (streamLive() ? 5000 : 900)) return;
+  if(feedBusy || Date.now()<feedBackoff) return; feedBusy = true; lastPoll = Date.now();
   try{
     const want = wantedSyms();
     const direct = want.filter(x=>fs(x).src==='feed');
@@ -467,14 +511,14 @@ async function pollFeed(){
     if(direct.length){
       if(feedMode==='batch'){
         try{
-          const j = await getJSON(`${FEED}/latest?` + direct.map(x=>'symbols='+encodeURIComponent(remote(x))).join('&'));
+          const j = await getJSON(`${FEED}/latest?` + direct.map(x=>'symbols='+encodeURIComponent(remote(x))).join('&') + '&_=' + Date.now());
           for(const t of normTicks(j)){ const sym = LOCAL[t.symbol]||t.symbol; if(applyTick(sym,t)) got.add(sym); }
           if(!got.size) feedMode = 'single';
         }catch(e){ if(e.message!=='rate') feedMode = 'single'; }
       }
       if(feedMode==='single'){
         await Promise.all(direct.map(async x=>{
-          try{ const j = await getJSON(`${FEED}/${encodeURIComponent(remote(x))}`); const t=normTicks(j)[0]||j; if(applyTick(x,t)) got.add(x); }
+          try{ const j = await getJSON(`${FEED}/${encodeURIComponent(remote(x))}?_=${Date.now()}`); const t=normTicks(j)[0]||j; if(applyTick(x,t)) got.add(x); }
           catch(e){ if(e.status===404) fs(x).miss = 99; }
         }));
       }
@@ -492,7 +536,7 @@ async function pollFeed(){
     // crosses built from the majors
     for(const x of want){ if(fs(x).src!=='cross') continue; const [a,op,b]=CROSS[x];
       if(hasPx(a) && hasPx(b) && fs(a).live && fs(b).live){
-        const m = op==='*' ? ((bid(a)+ask(a))/2)*((bid(b)+ask(b))/2) : ((bid(a)+ask(a))/2)/((bid(b)+ask(b))/2);
+        const m = op==='*' ? ((rbid(a)+rask(a))/2)*((rbid(b)+rask(b))/2) : ((rbid(a)+rask(a))/2)/((rbid(b)+rask(b))/2);
         const qa=S.prices[a], qb=S.prices[b];
         const o = op==='*' ? qa.open*qb.open : qa.open/qb.open;
         applyTick(x, {bid:m-CATALOG[x].sp/2, ask:m+CATALOG[x].sp/2, dayDiffPercent:(m/o-1)*100, timestamp:new Date(Math.max(qa.t,qb.t)).toISOString()});
@@ -502,13 +546,13 @@ async function pollFeed(){
     const bn = want.filter(x=>fs(x).src==='binance');
     if(bn.length){
       try{
-        const j = await getJSON(`${BINANCE}/ticker/24hr?symbols=` + encodeURIComponent(JSON.stringify(bn.map(x=>BN[x]))));
+        const j = await getJSON(`${BINANCE}/ticker/24hr?symbols=` + encodeURIComponent(JSON.stringify(bn.map(x=>BN[x]))) + '&_=' + Date.now());
         for(const t of j){ const x = bn.find(k=>BN[k]===t.symbol); if(!x) continue; const c=CATALOG[x];
           let b=num(t.bidPrice), a=num(t.askPrice); const mid=(a+b)/2; if(a-b < c.sp){ b=mid-c.sp/2; a=mid+c.sp/2; }
           applyTick(x, {bid:b, ask:a, high:num(t.highPrice), low:num(t.lowPrice), dayDiffPercent:num(t.priceChangePercent)}); }
       }catch(e){}
     }
-    for(const x of want) if(fs(x).live && fs(x).seen && Date.now()-fs(x).seen > 20000) fs(x).live=false;
+    for(const x of want) if(fs(x).live && fs(x).seen && Date.now()-fs(x).seen > 30000) fs(x).live=false;
   } finally { feedBusy = false; }
 }
 
@@ -1225,9 +1269,10 @@ function openStorage(){
 function clearCharts(){ for(const k in CND) delete CND[k]; loadedTf.clear(); toast('Reloading charts'); }
 function feedSummary(){ const l=S.settings.symbols; const live=l.filter(x=>fs(x).live).length; return feedOkAt||live ? `${live} of ${l.length} live` : 'Connecting…'; }
 function openFeedInfo(){
-  const rows = ALL_SYMS.map(x=>{ const f=fs(x); const st = f.src==='none'?'No data':!hasPx(x)?'—':f.closed?'Closed':f.live?'Live':'Offline';
+  const rows = ALL_SYMS.map(x=>{ const f=fs(x), q=S.prices[x]; const fresh = q&&q.rt ? ` · ${Math.max(0,Math.round((Date.now()-q.rt)/1000))}s ago` : '';
+    const st = f.src==='none'?'No data':!hasPx(x)?'—':f.closed?'Closed':f.live?'Live'+fresh:'Offline';
     return `<div class="item"><div class="tx"><div class="cn" style="font-weight:700">${x}</div><div class="s2">${srcLabel(x)}</div></div><span class="val">${st}</span></div>`; }).join('');
-  pushPage('Live prices', `<div class="gnote" style="margin:4px 30px 8px">Free sources, no account or key: biquote.io for forex, metals, oil, indices and crypto. Pairs it does not carry are worked out from the majors. If it is down, BTC, ETH and gold switch to Binance public data (gold through the PAXG gold token). Status is shown for symbols in use.</div><div class="group">${rows}</div>`);
+  pushPage('Live prices', `<div class="gnote" style="margin:4px 30px 8px">Free sources, no account or key: biquote.io for forex, metals, oil, indices and crypto. Pairs it does not carry are worked out from the majors. If it is down, BTC, ETH and gold switch to Binance public data (gold through the PAXG gold token). Status is shown for symbols in use.<br>Connection: ${streamLive()?'real-time stream':'refresh every second'}. Between real quotes the price moves slightly, always within a fraction of the spread of the latest real quote.</div><div class="group">${rows}</div>`);
 }
 function escapeHtml(s){ return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 function setS(k,v){ S.settings[k]=v; save(); render(); }
@@ -1255,6 +1300,7 @@ function render(){
 function loop(){
   S.lastTick=Date.now();
   pollFeed();
+  wiggle();
   checkStops();
   botTick();
   if(current!=='settings' && current!=='history') render();
@@ -1272,7 +1318,8 @@ load();
 S.settings.speed = 1; delete S.candles;
 pollFeed();
 buildTfBar(); makeIcon(); show('trade'); renderBadge();
-setInterval(loop, 1000);
+setInterval(loop, 500);
+startStream();
 setInterval(()=>{ if(current==='chart') loadCandles(S.chartSym, S.tf); }, 30000);
 document.addEventListener('visibilitychange', ()=>{ if(!document.hidden){ pollFeed(); if(current==='chart') loadCandles(S.chartSym, S.tf, true); } });
 window.addEventListener('resize', render);
